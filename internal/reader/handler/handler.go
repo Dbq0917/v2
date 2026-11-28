@@ -5,6 +5,7 @@ package handler // import "miniflux.app/v2/internal/reader/handler"
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"time"
@@ -27,6 +28,15 @@ var (
 	ErrFeedNotFound     = errors.New("fetcher: feed not found")
 	ErrDuplicatedFeed   = errors.New("fetcher: duplicated feed")
 )
+
+// refreshError records whether a failed refresh is the feed's fault. A
+// concurrent refresh collision (another instance holding the per-feed lock or
+// a unique-constraint violation on shared rows) is not charged to the feed.
+type refreshError struct {
+	feed           *model.Feed
+	localizedError *locale.LocalizedErrorWrapper
+	feedFault      bool
+}
 
 func getTranslatedLocalizedError(store *storage.Storage, userID int64, originalFeed *model.Feed, localizedError *locale.LocalizedErrorWrapper) *locale.LocalizedErrorWrapper {
 	user, storeErr := store.UserByID(userID)
@@ -202,6 +212,14 @@ func CreateFeed(store *storage.Storage, userID int64, feedCreationRequest *model
 }
 
 // RefreshFeed refreshes a feed.
+//
+// Refreshes of the same feed are mutually exclusive across all instances
+// sharing the database: the per-feed PostgreSQL advisory lock ensures only
+// one instance fetches and writes a given feed at any time, while different
+// feeds keep independent locks so a large deployment never serializes on a
+// single global lock. When the lock is already held the refresh is skipped
+// without recording a parsing error, because the collision is an
+// instance-level coordination event rather than a broken feed.
 func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool) *locale.LocalizedErrorWrapper {
 	slog.Debug("Begin feed refresh process",
 		slog.Int64("user_id", userID),
@@ -209,13 +227,75 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 		slog.Bool("force_refresh", forceRefresh),
 	)
 
+	// Acquire the per-feed lock before doing any work. A second scheduled
+	// batch or a concurrent manual refresh on another instance simply skips
+	// this feed instead of fetching it again and racing on entry inserts.
+	refreshLock, lockErr := store.TryAcquireFeedRefreshLock(context.Background(), feedID)
+	if errors.Is(lockErr, storage.ErrFeedAlreadyLocked) {
+		if feed, feedErr := store.FeedByID(userID, feedID); feedErr == nil && feed != nil {
+			storage.LogFeedRefreshSkipped(feedID, feed.FeedURL)
+		} else {
+			slog.Debug("Skipping feed refresh because another instance is already refreshing it",
+				slog.Int64("user_id", userID),
+				slog.Int64("feed_id", feedID),
+			)
+		}
+		return nil
+	}
+	if lockErr != nil {
+		// A lock failure is an infrastructure problem, not a feed problem.
+		slog.Error("Unable to acquire the feed refresh lock",
+			slog.Int64("user_id", userID),
+			slog.Int64("feed_id", feedID),
+			slog.Any("error", lockErr),
+		)
+		return locale.NewLocalizedErrorWrapper(lockErr, "error.database_error", lockErr)
+	}
+	defer refreshLock.Release()
+
+	result := refreshFeedLocked(store, userID, feedID, forceRefresh)
+	if result != nil && result.localizedError != nil {
+		if result.feedFault {
+			return getTranslatedLocalizedError(store, userID, result.feed, result.localizedError)
+		}
+
+		// The refresh failed because of a concurrent-write conflict, which is
+		// an instance collision rather than a bad feed. Do not touch the
+		// parsing error counter or the error message so the feed cannot be
+		// kicked out of the polling batch for something that is not its fault.
+		slog.Warn("Feed refresh failed due to a concurrent write conflict; not counting it as a feed error",
+			slog.Int64("user_id", userID),
+			slog.Int64("feed_id", feedID),
+			slog.Any("error", result.localizedError.Error()),
+		)
+		return result.localizedError
+	}
+
+	return nil
+}
+
+func refreshFeedLocked(store *storage.Storage, userID, feedID int64, forceRefresh bool) *refreshError {
 	originalFeed, storeErr := store.FeedByID(userID, feedID)
 	if storeErr != nil {
-		return locale.NewLocalizedErrorWrapper(storeErr, "error.database_error", storeErr)
+		return &refreshError{
+			feedFault:      false,
+			localizedError: locale.NewLocalizedErrorWrapper(storeErr, "error.database_error", storeErr),
+		}
 	}
 
 	if originalFeed == nil {
-		return locale.NewLocalizedErrorWrapper(ErrFeedNotFound, "error.feed_not_found")
+		return &refreshError{
+			feedFault:      false,
+			localizedError: locale.NewLocalizedErrorWrapper(ErrFeedNotFound, "error.feed_not_found"),
+		}
+	}
+
+	fail := func(err error, translationKey string, translationArgs ...any) *refreshError {
+		return &refreshError{
+			feed:           originalFeed,
+			feedFault:      !storage.IsConcurrentWriteConflict(err),
+			localizedError: locale.NewLocalizedErrorWrapper(err, translationKey, translationArgs...),
+		}
 	}
 
 	weeklyEntryCount := 0
@@ -223,7 +303,7 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 		var weeklyCountErr error
 		weeklyEntryCount, weeklyCountErr = store.WeeklyFeedEntryCount(userID, feedID)
 		if weeklyCountErr != nil {
-			return locale.NewLocalizedErrorWrapper(weeklyCountErr, "error.database_error", weeklyCountErr)
+			return fail(weeklyCountErr, "error.database_error", weeklyCountErr)
 		}
 	}
 
@@ -271,12 +351,12 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 			slog.String("feed_url", urllib.RedactedURL(originalFeed.FeedURL)),
 			slog.Any("error", localizedError.Error()),
 		)
-		return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+		return &refreshError{feed: originalFeed, feedFault: true, localizedError: localizedError}
 	}
 
 	if store.AnotherFeedURLExists(userID, originalFeed.ID, responseHandler.EffectiveURL()) {
 		localizedError := locale.NewLocalizedErrorWrapper(ErrDuplicatedFeed, "error.duplicated_feed")
-		return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+		return &refreshError{feed: originalFeed, feedFault: true, localizedError: localizedError}
 	}
 
 	if ignoreHTTPCache || responseHandler.IsModified(originalFeed.EtagHeader, originalFeed.LastModifiedHeader) {
@@ -290,7 +370,7 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 		responseBody, localizedError := responseHandler.ReadBody(config.Opts.HTTPClientMaxBodySize())
 		if localizedError != nil {
 			slog.Warn("Unable to fetch feed", slog.String("feed_url", urllib.RedactedURL(originalFeed.FeedURL)), slog.Any("error", localizedError.Error()))
-			return localizedError
+			return &refreshError{feed: originalFeed, feedFault: true, localizedError: localizedError}
 		}
 
 		updatedFeed, parseErr := parser.ParseFeed(responseHandler.EffectiveURL(), bytes.NewReader(responseBody))
@@ -299,7 +379,7 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 			if errors.Is(parseErr, parser.ErrFeedFormatNotDetected) {
 				localizedError = locale.NewLocalizedErrorWrapper(parseErr, "error.feed_format_not_detected", parseErr)
 			}
-			return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+			return &refreshError{feed: originalFeed, feedFault: true, localizedError: localizedError}
 		}
 
 		// Use the RSS TTL value, or the Cache-Control or Expires HTTP headers if available.
@@ -333,8 +413,7 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 		updateExistingEntries := forceRefresh || (!originalFeed.Crawler && !originalFeed.IgnoreEntryUpdates)
 		newEntries, storeErr := store.RefreshFeedEntries(originalFeed.UserID, originalFeed.ID, originalFeed.Entries, updateExistingEntries)
 		if storeErr != nil {
-			localizedError := locale.NewLocalizedErrorWrapper(storeErr, "error.database_error", storeErr)
-			return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+			return fail(storeErr, "error.database_error", storeErr)
 		}
 
 		userIntegrations, intErr := store.Integration(userID)
@@ -374,8 +453,7 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 	originalFeed.ResetErrorCounter()
 
 	if storeErr := store.UpdateFeed(originalFeed); storeErr != nil {
-		localizedError := locale.NewLocalizedErrorWrapper(storeErr, "error.database_error", storeErr)
-		return getTranslatedLocalizedError(store, userID, originalFeed, localizedError)
+		return fail(storeErr, "error.database_error", storeErr)
 	}
 
 	return nil
