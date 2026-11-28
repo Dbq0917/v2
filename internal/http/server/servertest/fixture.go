@@ -35,10 +35,30 @@ const (
 type FeedFixture struct {
 	WebsiteURL string
 	FeedURL    string
+	entryDates []time.Time
 }
 
 // NewFeedFixture starts a fixture website that is shut down when the test ends.
 func NewFeedFixture(t testing.TB) *FeedFixture {
+	entryDates := make([]time.Time, EntryCount)
+	for index := range entryDates {
+		entryDates[index] = time.Date(2025, time.January, index+1, 10, 0, 0, 0, time.UTC)
+	}
+	return newFeedFixture(t, entryDates)
+}
+
+// NewFutureDatedFeedFixture starts a fixture website with entries published
+// in the future, like feeds that declare their publication dates with a wrong
+// timezone. It is shut down when the test ends.
+func NewFutureDatedFeedFixture(t testing.TB) *FeedFixture {
+	entryDates := make([]time.Time, EntryCount)
+	for index := range entryDates {
+		entryDates[index] = time.Now().Add(time.Duration(index+1) * 24 * time.Hour)
+	}
+	return newFeedFixture(t, entryDates)
+}
+
+func newFeedFixture(t testing.TB, entryDates []time.Time) *FeedFixture {
 	t.Helper()
 
 	icon := newFixtureIcon(t)
@@ -49,6 +69,7 @@ func NewFeedFixture(t testing.TB) *FeedFixture {
 	fixture := &FeedFixture{
 		WebsiteURL: server.URL + "/",
 		FeedURL:    server.URL + "/feed.xml",
+		entryDates: entryDates,
 	}
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +166,7 @@ func (f *FeedFixture) feedDocument() string {
 		<pubDate>%[3]s</pubDate>
 		<description>%[4]s</description>
 		%[5]s
-	</item>`, index, f.WebsiteURL, time.Date(2025, time.January, index, 10, 0, 0, 0, time.UTC).Format(time.RFC1123Z), content, enclosure)
+	</item>`, index, f.WebsiteURL, f.entryDates[index-1].Format(time.RFC1123Z), content, enclosure)
 	}
 
 	feed.WriteString("\n</channel>\n</rss>\n")

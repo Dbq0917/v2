@@ -5,6 +5,7 @@ package ui // import "miniflux.app/v2/internal/ui"
 
 import (
 	"net/http"
+	"time"
 
 	"miniflux.app/v2/internal/http/request"
 	"miniflux.app/v2/internal/http/response"
@@ -25,13 +26,7 @@ func (h *handler) markCategoryFeedAsRead(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	checkedAt, err := h.store.CheckedAt(userID, feedID)
-	if err != nil {
-		response.HTMLNotFound(w, r)
-		return
-	}
-
-	if err = h.store.MarkFeedAsRead(userID, feedID, checkedAt); err != nil {
+	if err = h.store.MarkFeedAsRead(userID, feedID, time.Now()); err != nil {
 		response.HTMLServerError(w, r, err)
 		return
 	}

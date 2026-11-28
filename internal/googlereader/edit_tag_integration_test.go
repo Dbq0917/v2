@@ -123,8 +123,10 @@ func TestMarkAllAsReadEndpoint(t *testing.T) {
 
 	read, unread := miniflux.EntryStatusRead, miniflux.EntryStatusUnread
 
-	// The timestamp falls between the second and the third entries.
-	before := time.Date(2025, time.January, 2, 12, 0, 0, 0, time.UTC)
+	// The cutoff applies to the creation date of the entries, so timestamps
+	// are relative to now: the fixture entries are created at subscription time.
+	past := time.Now().Add(-time.Hour)
+	future := time.Now().Add(time.Hour)
 
 	scenarios := []struct {
 		name             string
@@ -151,19 +153,27 @@ func TestMarkAllAsReadEndpoint(t *testing.T) {
 			[]string{read, read, read},
 		},
 		{
-			"feed before a timestamp in seconds",
+			"feed before a past timestamp in seconds",
 			func(feedID int64) url.Values {
-				return url.Values{"s": {feedStream(feedID)}, "ts": {strconv.FormatInt(before.Unix(), 10)}}
+				return url.Values{"s": {feedStream(feedID)}, "ts": {strconv.FormatInt(past.Unix(), 10)}}
 			},
-			[]string{read, read, unread},
+			[]string{unread, unread, unread},
 			[]string{unread, unread, unread},
 		},
 		{
-			"feed before a timestamp in microseconds",
+			"feed before a future timestamp in seconds",
 			func(feedID int64) url.Values {
-				return url.Values{"s": {feedStream(feedID)}, "ts": {strconv.FormatInt(before.UnixMicro(), 10)}}
+				return url.Values{"s": {feedStream(feedID)}, "ts": {strconv.FormatInt(future.Unix(), 10)}}
 			},
-			[]string{read, read, unread},
+			[]string{read, read, read},
+			[]string{unread, unread, unread},
+		},
+		{
+			"feed before a future timestamp in microseconds",
+			func(feedID int64) url.Values {
+				return url.Values{"s": {feedStream(feedID)}, "ts": {strconv.FormatInt(future.UnixMicro(), 10)}}
+			},
+			[]string{read, read, read},
 			[]string{unread, unread, unread},
 		},
 	}
@@ -193,6 +203,27 @@ func TestMarkAllAsReadEndpoint(t *testing.T) {
 				t.Errorf(`Unexpected statuses for the other feed, got %v instead of %v`, statuses, scenario.expectedOthers)
 			}
 		})
+	}
+}
+
+func TestMarkAllAsReadMarksFutureDatedEntries(t *testing.T) {
+	t.Parallel()
+
+	// Feeds can declare publication dates in the future, e.g. because of a
+	// wrong timezone: the entries must still be marked as read.
+	user := newTestUser(t)
+	feedID := servertest.NewFutureDatedFeedFixture(t).Subscribe(t, user.rest)
+
+	// The timestamp is truncated to the second, so it must be ahead of the
+	// entries creation for the comparison to be deterministic.
+	user.reader.postOK(t, "/reader/api/0/mark-all-as-read", url.Values{
+		"s":  {readingListStream},
+		"ts": {strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)},
+	})
+
+	read := []string{miniflux.EntryStatusRead, miniflux.EntryStatusRead, miniflux.EntryStatusRead}
+	if statuses := entryStatuses(t, user, feedID); !slices.Equal(statuses, read) {
+		t.Errorf(`Expected the future-dated entries to be read, got %v`, statuses)
 	}
 }
 

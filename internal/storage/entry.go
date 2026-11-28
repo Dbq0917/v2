@@ -522,7 +522,10 @@ func (s *Storage) MarkAllAsRead(userID int64) error {
 	return nil
 }
 
-// MarkAllAsReadBeforeDate updates all user entries to the read status before the given date.
+// MarkAllAsReadBeforeDate updates all user entries created before the given date to the read status.
+// The cutoff applies to the creation date because the publication date is
+// declared by the feed and can be in the future or long before the entry was
+// fetched, neither of which reflects what the user could have read.
 func (s *Storage) MarkAllAsReadBeforeDate(userID int64, before time.Time) error {
 	query := `
 		UPDATE
@@ -531,7 +534,7 @@ func (s *Storage) MarkAllAsReadBeforeDate(userID int64, before time.Time) error 
 			status=$1,
 			changed_at=now()
 		WHERE
-			user_id=$2 AND status=$3 AND published_at < $4
+			user_id=$2 AND status=$3 AND created_at < $4
 	`
 	result, err := s.db.Exec(query, model.EntryStatusRead, userID, model.EntryStatusUnread, before)
 	if err != nil {
@@ -580,7 +583,7 @@ func (s *Storage) MarkGloballyVisibleFeedsAsRead(userID int64) error {
 	return nil
 }
 
-// MarkFeedAsRead updates all feed entries to the read status.
+// MarkFeedAsRead updates the feed entries created before the given date to the read status.
 func (s *Storage) MarkFeedAsRead(userID, feedID int64, before time.Time) error {
 	query := `
 		UPDATE
@@ -589,7 +592,7 @@ func (s *Storage) MarkFeedAsRead(userID, feedID int64, before time.Time) error {
 			status=$1,
 			changed_at=now()
 		WHERE
-			user_id=$2 AND feed_id=$3 AND status=$4 AND published_at < $5
+			user_id=$2 AND feed_id=$3 AND status=$4 AND created_at < $5
 	`
 	result, err := s.db.Exec(query, model.EntryStatusRead, userID, feedID, model.EntryStatusUnread, before)
 	if err != nil {
@@ -607,7 +610,7 @@ func (s *Storage) MarkFeedAsRead(userID, feedID int64, before time.Time) error {
 	return nil
 }
 
-// MarkCategoryAsRead updates all category entries to the read status.
+// MarkCategoryAsRead updates the category entries created before the given date to the read status.
 func (s *Storage) MarkCategoryAsRead(userID, categoryID int64, before time.Time) error {
 	query := `
 		UPDATE
@@ -624,7 +627,7 @@ func (s *Storage) MarkCategoryAsRead(userID, categoryID int64, before time.Time)
 		AND
 			status=$3
 		AND
-			published_at < $4
+			created_at < $4
 		AND
 			feeds.category_id=$5
 	`

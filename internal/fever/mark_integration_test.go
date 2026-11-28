@@ -15,9 +15,6 @@ import (
 	"miniflux.app/v2/internal/http/server/servertest"
 )
 
-// beforeNewestEntry is a before timestamp between the publication of fixture entries 2 and 3.
-var beforeNewestEntry = time.Date(2025, time.January, 2, 12, 0, 0, 0, time.UTC).Unix()
-
 func TestMarkItem(t *testing.T) {
 	t.Parallel()
 
@@ -82,8 +79,13 @@ func TestMarkFeed(t *testing.T) {
 	markAsRead(t, user, "feed", feedID, 0)
 	requireUnreadEntries(t, user, entryIDs(allEntries)...)
 
-	markAsRead(t, user, "feed", feedID, beforeNewestEntry)
-	requireUnreadEntries(t, user, entryIDs(append([]*miniflux.Entry{entries[2]}, otherEntries...))...)
+	// A before older than the entries creation marks nothing.
+	markAsRead(t, user, "feed", feedID, time.Now().Add(-time.Hour).Unix())
+	requireUnreadEntries(t, user, entryIDs(allEntries)...)
+
+	// A before newer than the entries creation marks the entries of the feed only.
+	markAsRead(t, user, "feed", feedID, time.Now().Add(time.Hour).Unix())
+	requireUnreadEntries(t, user, entryIDs(otherEntries)...)
 }
 
 func TestMarkGroup(t *testing.T) {
@@ -99,8 +101,13 @@ func TestMarkGroup(t *testing.T) {
 	markAsRead(t, user, "group", group.ID, 0)
 	requireUnreadEntries(t, user, entryIDs(allEntries)...)
 
-	markAsRead(t, user, "group", group.ID, beforeNewestEntry)
-	requireUnreadEntries(t, user, entryIDs(append([]*miniflux.Entry{groupEntries[2]}, otherEntries...))...)
+	// A before older than the entries creation marks nothing.
+	markAsRead(t, user, "group", group.ID, time.Now().Add(-time.Hour).Unix())
+	requireUnreadEntries(t, user, entryIDs(allEntries)...)
+
+	// A before newer than the entries creation marks the entries of the group only.
+	markAsRead(t, user, "group", group.ID, time.Now().Add(time.Hour).Unix())
+	requireUnreadEntries(t, user, entryIDs(otherEntries)...)
 }
 
 func TestMarkAllItems(t *testing.T) {
@@ -110,10 +117,12 @@ func TestMarkAllItems(t *testing.T) {
 	group := createCategory(t, user, "Fever Group")
 	groupEntries := servertest.FeedEntries(t, user.rest, subscribeInCategory(t, user, group.ID))
 	_, otherEntries := subscribeToFixture(t, user)
+	allEntries := append(slices.Clone(groupEntries), otherEntries...)
 
 	// Group 0 is the "Kindling" super group, which contains every feed.
-	markAsRead(t, user, "group", 0, beforeNewestEntry)
-	requireUnreadEntries(t, user, groupEntries[2].ID, otherEntries[2].ID)
+	// A before older than the entries creation marks nothing.
+	markAsRead(t, user, "group", 0, time.Now().Add(-time.Hour).Unix())
+	requireUnreadEntries(t, user, entryIDs(allEntries)...)
 
 	// Without before, every entry is marked as read.
 	markAsRead(t, user, "group", 0, 0)

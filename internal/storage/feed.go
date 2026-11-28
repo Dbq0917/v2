@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"time"
 
 	"miniflux.app/v2/internal/config"
 	"miniflux.app/v2/internal/model"
@@ -41,17 +40,6 @@ func (s *Storage) FeedExists(userID, feedID int64) (bool, error) {
 	query := `SELECT true FROM feeds WHERE user_id=$1 AND id=$2 LIMIT 1`
 	if err := s.db.QueryRow(query, userID, feedID).Scan(&result); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf(`store: unable to check if feed exists: %w`, err)
-	}
-	return result, nil
-}
-
-// CheckedAt returns when the feed was last checked.
-func (s *Storage) CheckedAt(userID, feedID int64) (time.Time, error) {
-	var result time.Time
-	query := `SELECT checked_at FROM feeds WHERE user_id=$1 AND id=$2 LIMIT 1`
-	err := s.db.QueryRow(query, userID, feedID).Scan(&result)
-	if err != nil {
-		return time.Now(), err
 	}
 	return result, nil
 }
