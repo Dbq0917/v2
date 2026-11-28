@@ -25,11 +25,11 @@ func NewRouter(store *storage.Storage, pool *worker.Pool) http.Handler {
 	appMux.HandleFunc("GET /healthcheck", readinessProbe)
 
 	// Fever API routing.
-	feverHandler := fever.Middleware(store)(fever.NewHandler(store))
+	feverHandler := fever.Middleware(store)(fever.NewHandler(store, pool.PushTracker()))
 	appMux.Handle("/fever/", feverHandler)
 
 	// Google Reader API routing.
-	googleReaderHandler := googlereader.NewHandler(store)
+	googleReaderHandler := googlereader.NewHandler(store, pool.PushTracker())
 	appMux.HandleFunc("POST /accounts/ClientLogin", googleReaderHandler.ServeHTTP)
 	appMux.Handle("/reader/api/0/", googleReaderHandler)
 

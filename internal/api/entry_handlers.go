@@ -248,7 +248,12 @@ func (h *handler) saveEntryHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go integration.SendEntry(entry, settings)
+	if !h.pool.PushTracker().Go(func() {
+		integration.SendEntry(entry, settings)
+	}) {
+		response.JSONServiceUnavailable(w, r, errors.New("server is shutting down"))
+		return
+	}
 
 	response.JSONAccepted(w, r)
 }

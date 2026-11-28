@@ -4,6 +4,7 @@
 package ui // import "miniflux.app/v2/internal/ui"
 
 import (
+	"errors"
 	"net/http"
 
 	"miniflux.app/v2/internal/http/request"
@@ -33,7 +34,12 @@ func (h *handler) saveEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go integration.SendEntry(entry, userIntegrations)
+	if !h.pool.PushTracker().Go(func() {
+		integration.SendEntry(entry, userIntegrations)
+	}) {
+		response.JSONServiceUnavailable(w, r, errors.New("server is shutting down"))
+		return
+	}
 
 	response.JSONCreated(w, r, map[string]string{"message": "saved"})
 }

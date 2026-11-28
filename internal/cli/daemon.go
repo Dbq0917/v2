@@ -101,7 +101,7 @@ func startDaemon(store *storage.Storage) {
 			}
 
 			slog.Debug("Shutting down worker pool...")
-			pool.Shutdown()
+			pool.Shutdown(config.Opts.PushShutdownTimeout())
 			slog.Debug("Worker pool shut down.")
 
 			slog.Debug("Process gracefully stopped")

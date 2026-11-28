@@ -144,6 +144,6 @@ func newServer(databaseURL string) (*Server, error) {
 // stop stops the server and closes the database.
 func (s *Server) stop() {
 	s.httpServer.Close()
-	s.pool.Shutdown()
+	s.pool.Shutdown(config.Opts.PushShutdownTimeout())
 	s.db.Close()
 }

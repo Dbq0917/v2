@@ -18,6 +18,7 @@ import (
 	"miniflux.app/v2/internal/mediaproxy"
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/proxyrotator"
+	"miniflux.app/v2/internal/push"
 	"miniflux.app/v2/internal/reader/fetcher"
 	mff "miniflux.app/v2/internal/reader/handler"
 	mfs "miniflux.app/v2/internal/reader/subscription"
@@ -38,9 +39,10 @@ var (
 
 // NewHandler returns an http.Handler that handles Google Reader API calls.
 // The returned handler expects the base path to be stripped from the request URL.
-func NewHandler(store *storage.Storage) http.Handler {
+func NewHandler(store *storage.Storage, pushTracker *push.Tracker) http.Handler {
 	h := &greaderHandler{
-		store: store,
+		store:       store,
+		pushTracker: pushTracker,
 	}
 
 	authMiddleware := newAuthMiddleware(store)
@@ -69,7 +71,8 @@ func NewHandler(store *storage.Storage) http.Handler {
 }
 
 type greaderHandler struct {
-	store *storage.Storage
+	store       *storage.Storage
+	pushTracker *push.Tracker
 }
 
 func (h *greaderHandler) clientLoginHandler(w http.ResponseWriter, r *http.Request) {
@@ -313,9 +316,14 @@ func (h *greaderHandler) editTagHandler(w http.ResponseWriter, r *http.Request) 
 
 		for _, entry := range entries {
 			e := entry
-			go func() {
+			if !h.pushTracker.Go(func() {
 				integration.SendEntry(e, settings)
-			}()
+			}) {
+				slog.Warn("Push tracker is shutting down; skipping Google Reader save-entry push",
+					slog.Int64("user_id", userID),
+					slog.Int64("entry_id", e.ID),
+				)
+			}
 		}
 	}
 

@@ -10,12 +10,14 @@ import (
 
 	"miniflux.app/v2/internal/config"
 	"miniflux.app/v2/internal/model"
+	"miniflux.app/v2/internal/push"
 	feedHandler "miniflux.app/v2/internal/reader/handler"
 	"miniflux.app/v2/internal/storage"
 )
 
 func refreshFeeds(store *storage.Storage) {
 	var wg sync.WaitGroup
+	pushTracker := push.NewTracker()
 
 	startTime := time.Now()
 
@@ -52,7 +54,7 @@ func refreshFeeds(store *storage.Storage) {
 					slog.Int("worker_id", workerID),
 				)
 
-				if localizedError := feedHandler.RefreshFeed(store, job.UserID, job.FeedID, false); localizedError != nil {
+				if localizedError := feedHandler.RefreshFeed(store, job.UserID, job.FeedID, false, pushTracker); localizedError != nil {
 					slog.Warn("Unable to refresh feed",
 						slog.Int64("feed_id", job.FeedID),
 						slog.Int64("user_id", job.UserID),
@@ -74,4 +76,7 @@ func refreshFeeds(store *storage.Storage) {
 		slog.Int("nb_feeds", nbJobs),
 		slog.String("duration", time.Since(startTime).String()),
 	)
+
+	// Let pushes triggered by the refreshes finish before the process exits.
+	pushTracker.Shutdown(config.Opts.PushShutdownTimeout())
 }

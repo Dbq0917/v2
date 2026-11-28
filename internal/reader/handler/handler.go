@@ -14,6 +14,7 @@ import (
 	"miniflux.app/v2/internal/locale"
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/proxyrotator"
+	"miniflux.app/v2/internal/push"
 	"miniflux.app/v2/internal/reader/fetcher"
 	"miniflux.app/v2/internal/reader/icon"
 	"miniflux.app/v2/internal/reader/parser"
@@ -202,7 +203,11 @@ func CreateFeed(store *storage.Storage, userID int64, feedCreationRequest *model
 }
 
 // RefreshFeed refreshes a feed.
-func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool) *locale.LocalizedErrorWrapper {
+//
+// Third-party pushes triggered by new entries are handed to pushTracker and
+// run asynchronously, so the refresh itself is not slowed down by remote
+// services, while the tracker lets the shutdown path wait for them.
+func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool, pushTracker *push.Tracker) *locale.LocalizedErrorWrapper {
 	slog.Debug("Begin feed refresh process",
 		slog.Int64("user_id", userID),
 		slog.Int64("feed_id", feedID),
@@ -345,7 +350,16 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 				slog.Any("error", intErr),
 			)
 		} else if userIntegrations != nil && len(newEntries) > 0 {
-			go integration.PushEntries(originalFeed, newEntries, userIntegrations)
+			feed, entries, integrations := originalFeed, newEntries, userIntegrations
+			if !pushTracker.Go(func() {
+				integration.PushEntries(feed, entries, integrations)
+			}) {
+				slog.Warn("Push tracker is shutting down; skipping new-entry push",
+					slog.Int64("user_id", userID),
+					slog.Int64("feed_id", feedID),
+					slog.Int("nb_entries", len(entries)),
+				)
+			}
 		}
 
 		originalFeed.EtagHeader = responseHandler.ETag()

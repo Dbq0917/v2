@@ -15,17 +15,19 @@ import (
 	"miniflux.app/v2/internal/integration"
 	"miniflux.app/v2/internal/mediaproxy"
 	"miniflux.app/v2/internal/model"
+	"miniflux.app/v2/internal/push"
 	"miniflux.app/v2/internal/storage"
 )
 
 // NewHandler returns an http.Handler for Fever API calls.
-func NewHandler(store *storage.Storage) http.Handler {
-	h := &feverHandler{store: store}
+func NewHandler(store *storage.Storage, pushTracker *push.Tracker) http.Handler {
+	h := &feverHandler{store: store, pushTracker: pushTracker}
 	return http.HandlerFunc(h.serve)
 }
 
 type feverHandler struct {
-	store *storage.Storage
+	store       *storage.Storage
+	pushTracker *push.Tracker
 }
 
 func (h *feverHandler) serve(w http.ResponseWriter, r *http.Request) {
@@ -462,9 +464,14 @@ func (h *feverHandler) handleWriteItems(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		go func() {
+		if !h.pushTracker.Go(func() {
 			integration.SendEntry(entry, settings)
-		}()
+		}) {
+			slog.Warn("Push tracker is shutting down; skipping Fever save-entry push",
+				slog.Int64("user_id", userID),
+				slog.Int64("entry_id", entryID),
+			)
+		}
 	case "unsaved":
 		slog.Debug("[Fever] Mark entry as unsaved",
 			slog.Int64("user_id", userID),

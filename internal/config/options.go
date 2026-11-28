@@ -544,6 +544,14 @@ func NewConfigOptions() *configOptions {
 					return validateChoices(rawValue, []string{"round_robin", "entry_frequency"})
 				},
 			},
+			"PUSH_SHUTDOWN_TIMEOUT": {
+				parsedDuration: 30 * time.Second,
+				rawValue:       "30",
+				valueType:      secondType,
+				validator: func(rawValue string) error {
+					return validateGreaterOrEqualThan(rawValue, 0)
+				},
+			},
 			"PORT": {
 				parsedStringValue: "",
 				rawValue:          "",
@@ -976,6 +984,10 @@ func (c *configOptions) OAuth2RedirectURL() string {
 
 func (c *configOptions) OAuth2UserCreation() bool {
 	return c.options["OAUTH2_USER_CREATION"].parsedBoolValue
+}
+
+func (c *configOptions) PushShutdownTimeout() time.Duration {
+	return c.options["PUSH_SHUTDOWN_TIMEOUT"].parsedDuration
 }
 
 func (c *configOptions) PollingFrequency() time.Duration {

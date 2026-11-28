@@ -636,6 +636,18 @@ the maximum allowed per polling cycle.
 .IP
 Default is "round_robin".
 .TP
+.B PUSH_SHUTDOWN_TIMEOUT
+Maximum time in seconds the shutdown sequence waits for third-party push
+tasks (webhooks, notifications and bookmarking services) already in flight
+to finish before the process exits.
+Push tasks keep running asynchronously and do not slow down feed refreshes,
+but a graceful shutdown waits for them so that notifications are not lost
+during a rolling deployment.
+A value of 0 removes the deadline and waits until every in-flight task
+completes.
+.IP
+Default is 30 seconds.
+.TP
 .B PORT
 Override \fBLISTEN_ADDR\fR with \fB:$PORT\fR,
 which listens on all network interfaces.

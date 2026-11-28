@@ -158,6 +158,29 @@ func JSONNotFound(w http.ResponseWriter, r *http.Request) {
 		Write()
 }
 
+// JSONServiceUnavailable signals that the request cannot be processed because
+// the server is shutting down.
+func JSONServiceUnavailable(w http.ResponseWriter, r *http.Request, err error) {
+	slog.Warn(http.StatusText(http.StatusServiceUnavailable),
+		slog.Any("error", err),
+		slog.String("client_ip", request.ClientIP(r)),
+		slog.Group("request",
+			slog.String("method", r.Method),
+			slog.String("uri", r.URL.Path),
+			slog.String("user_agent", r.UserAgent()),
+		),
+		slog.Group("response",
+			slog.Int("status_code", http.StatusServiceUnavailable),
+		),
+	)
+
+	NewBuilder(w, r).
+		WithStatus(http.StatusServiceUnavailable).
+		WithHeader("Content-Type", jsonContentTypeHeader).
+		WithBodyAsBytes(generateJSONError(err)).
+		Write()
+}
+
 func generateJSONError(err error) []byte {
 	type errorMsg struct {
 		ErrorMessage string `json:"error_message"`

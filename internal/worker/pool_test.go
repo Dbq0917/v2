@@ -12,7 +12,7 @@ import (
 
 func TestPushAfterShutdownDiscardsJobs(t *testing.T) {
 	pool := NewPool(nil, 2)
-	pool.Shutdown()
+	pool.Shutdown(0)
 
 	done := make(chan struct{})
 	go func() {
@@ -42,7 +42,7 @@ func TestShutdownUnblocksPendingPush(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		pool.Shutdown()
+		pool.Shutdown(0)
 	}()
 
 	select {
@@ -60,6 +60,6 @@ func TestShutdownUnblocksPendingPush(t *testing.T) {
 
 func TestShutdownIsIdempotent(t *testing.T) {
 	pool := NewPool(nil, 1)
-	pool.Shutdown()
-	pool.Shutdown()
+	pool.Shutdown(0)
+	pool.Shutdown(0)
 }

@@ -6,6 +6,7 @@ package config // import "miniflux.app/v2/internal/config"
 import (
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestBaseURLOptionParsing(t *testing.T) {
@@ -1109,6 +1110,22 @@ func TestPollingSchedulerOptionParsing(t *testing.T) {
 
 	if configParser.options.PollingScheduler() != "entry_frequency" {
 		t.Fatalf("Expected POLLING_SCHEDULER to be 'entry_frequency'")
+	}
+}
+
+func TestPushShutdownTimeoutOptionParsing(t *testing.T) {
+	configParser := NewConfigParser()
+
+	if configParser.options.PushShutdownTimeout() != 30*time.Second {
+		t.Fatalf("Expected PUSH_SHUTDOWN_TIMEOUT to be 30 seconds by default")
+	}
+
+	if err := configParser.parseLines([]string{"PUSH_SHUTDOWN_TIMEOUT=10"}); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	if configParser.options.PushShutdownTimeout() != 10*time.Second {
+		t.Fatalf("Expected PUSH_SHUTDOWN_TIMEOUT to be 10 seconds")
 	}
 }
 
