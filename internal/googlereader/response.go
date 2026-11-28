@@ -62,7 +62,7 @@ type itemRef struct {
 
 type streamIDResponse struct {
 	ItemRefs     []itemRef `json:"itemRefs"`
-	Continuation int       `json:"continuation,omitempty,string"`
+	Continuation string    `json:"continuation,omitempty"`
 }
 
 type tagsResponse struct {

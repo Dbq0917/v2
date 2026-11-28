@@ -7,6 +7,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"testing"
 
@@ -20,9 +21,10 @@ func newStreamFilterRequest(query string) *http.Request {
 
 func TestParseStreamFilterFromRequest(t *testing.T) {
 	scenarios := []struct {
-		name     string
-		query    string
-		expected requestModifiers
+		name      string
+		query     string
+		expected  requestModifiers
+		wantError bool
 	}{
 		{
 			name:     "defaults",
@@ -63,18 +65,51 @@ func TestParseStreamFilterFromRequest(t *testing.T) {
 		},
 		{
 			name:  "numeric parameters",
-			query: "n=50&c=100&ot=1700000000&nt=1800000000",
+			query: "n=50&ot=1700000000&nt=1800000000",
 			expected: requestModifiers{
 				UserID:         42,
 				SortDirection:  "desc",
 				Count:          50,
-				Offset:         100,
 				StartTime:      1700000000,
 				StopTime:       1800000000,
 				Streams:        []Stream{},
 				ExcludeTargets: []Stream{},
 				FilterTargets:  []Stream{},
 			},
+		},
+		{
+			name:  "continuation cursor",
+			query: "n=50&c=" + url.QueryEscape(validCursorToken),
+			expected: requestModifiers{
+				UserID:            42,
+				SortDirection:     "desc",
+				Count:             50,
+				ContinuationToken: validCursorToken,
+				Continuation:      &validCursor,
+				Streams:           []Stream{},
+				ExcludeTargets:    []Stream{},
+				FilterTargets:     []Stream{},
+			},
+		},
+		{
+			name:      "malformed continuation cursor",
+			query:     "c=not-a-cursor",
+			wantError: true,
+		},
+		{
+			name:      "legacy numeric offset is not a cursor",
+			query:     "c=100",
+			wantError: true,
+		},
+		{
+			name:      "continuation cursor from another sort order",
+			query:     "r=o&c=" + url.QueryEscape(validCursorToken),
+			wantError: true,
+		},
+		{
+			name:      "continuation cursor from filtered request",
+			query:     "xt=user/-/state/com.google/read&c=" + url.QueryEscape(validCursorToken),
+			wantError: true,
 		},
 		{
 			// The 10000 cap is applied by the entry query builder, not here.
@@ -84,17 +119,25 @@ func TestParseStreamFilterFromRequest(t *testing.T) {
 		},
 		{
 			name:     "invalid and negative numbers fall back to zero",
-			query:    "n=abc&c=-1&ot=yesterday&nt=-5",
+			query:    "n=abc&ot=yesterday&nt=-5",
 			expected: requestModifiers{UserID: 42, SortDirection: "desc", Streams: []Stream{}, ExcludeTargets: []Stream{}, FilterTargets: []Stream{}},
 		},
 	}
 
 	for _, scenario := range scenarios {
 		t.Run(scenario.name, func(t *testing.T) {
-			result, err := parseStreamFilterFromRequest(newStreamFilterRequest(scenario.query))
+			req := newStreamFilterRequest(scenario.query)
+			result, err := parseStreamFilterFromRequest(req)
+			if scenario.wantError {
+				if err == nil {
+					t.Fatalf("Expected an error, got modifiers %#v", result)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf(`Unexpected error: %v`, err)
 			}
+			scenario.expected.FilterHash = streamFilterHash(req.URL.Query())
 			if !reflect.DeepEqual(result, scenario.expected) {
 				t.Errorf("Unexpected modifiers\ngot:  %#v\nwant: %#v", result, scenario.expected)
 			}

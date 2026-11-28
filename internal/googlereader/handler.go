@@ -1034,10 +1034,7 @@ func (h *greaderHandler) handleReadingListStreamHandler(w http.ResponseWriter, r
 		slog.String("user_agent", r.UserAgent()),
 	)
 
-	builder := h.store.NewEntryQueryBuilder(rm.UserID).
-		WithLimitAndMaximum(rm.Count, model.MaxEntryIDsLimit).
-		WithOffset(rm.Offset).
-		WithSorting(model.DefaultSortingOrder, rm.SortDirection)
+	builder := h.newStreamEntryQueryBuilder(rm)
 
 	applyStreamFilters(r, builder, rm)
 
@@ -1049,7 +1046,7 @@ func (h *greaderHandler) handleReadingListStreamHandler(w http.ResponseWriter, r
 		builder = builder.BeforePublishedDate(time.Unix(rm.StopTime, 0))
 	}
 
-	itemRefs, continuation, err := getItemRefsAndContinuation(*builder, rm)
+	itemRefs, continuation, err := h.getItemRefsAndContinuation(builder, rm)
 	if err != nil {
 		response.JSONServerError(w, r, err)
 		return
@@ -1060,9 +1057,8 @@ func (h *greaderHandler) handleReadingListStreamHandler(w http.ResponseWriter, r
 func (h *greaderHandler) handleStarredStreamHandler(w http.ResponseWriter, r *http.Request, rm requestModifiers) {
 	builder := h.store.NewEntryQueryBuilder(rm.UserID).
 		WithStarred(true).
-		WithLimitAndMaximum(rm.Count, model.MaxEntryIDsLimit).
-		WithOffset(rm.Offset).
-		WithSorting(model.DefaultSortingOrder, rm.SortDirection)
+		WithLimitAndMaximum(rm.Count, model.MaxEntryIDsLimit)
+	applyStreamSortingAndContinuation(builder, rm)
 
 	applyStreamFilters(r, builder, rm)
 
@@ -1074,7 +1070,7 @@ func (h *greaderHandler) handleStarredStreamHandler(w http.ResponseWriter, r *ht
 		builder = builder.BeforePublishedDate(time.Unix(rm.StopTime, 0))
 	}
 
-	itemRefs, continuation, err := getItemRefsAndContinuation(*builder, rm)
+	itemRefs, continuation, err := h.getItemRefsAndContinuation(builder, rm)
 	if err != nil {
 		response.JSONServerError(w, r, err)
 		return
@@ -1086,9 +1082,8 @@ func (h *greaderHandler) handleStarredStreamHandler(w http.ResponseWriter, r *ht
 func (h *greaderHandler) handleReadStreamHandler(w http.ResponseWriter, r *http.Request, rm requestModifiers) {
 	builder := h.store.NewEntryQueryBuilder(rm.UserID).
 		WithStatuses(model.EntryStatusRead).
-		WithLimitAndMaximum(rm.Count, model.MaxEntryIDsLimit).
-		WithOffset(rm.Offset).
-		WithSorting(model.DefaultSortingOrder, rm.SortDirection)
+		WithLimitAndMaximum(rm.Count, model.MaxEntryIDsLimit)
+	applyStreamSortingAndContinuation(builder, rm)
 
 	applyStreamFilters(r, builder, rm)
 
@@ -1100,7 +1095,7 @@ func (h *greaderHandler) handleReadStreamHandler(w http.ResponseWriter, r *http.
 		builder = builder.BeforePublishedDate(time.Unix(rm.StopTime, 0))
 	}
 
-	itemRefs, continuation, err := getItemRefsAndContinuation(*builder, rm)
+	itemRefs, continuation, err := h.getItemRefsAndContinuation(builder, rm)
 	if err != nil {
 		response.JSONServerError(w, r, err)
 		return
@@ -1145,24 +1140,55 @@ func logIgnoredStreamFilter(r *http.Request, param string, s Stream) {
 	)
 }
 
-func getItemRefsAndContinuation(builder storage.EntryQueryBuilder, rm requestModifiers) ([]itemRef, int, error) {
-	rawEntryIDs, err := builder.GetEntryIDs()
-	if err != nil {
-		return nil, 0, err
+// newStreamEntryQueryBuilder creates the entry query builder shared by the
+// stream handlers, with keyset pagination applied when the request carries a
+// continuation cursor.
+func (h *greaderHandler) newStreamEntryQueryBuilder(rm requestModifiers) *storage.EntryQueryBuilder {
+	builder := h.store.NewEntryQueryBuilder(rm.UserID).
+		WithLimitAndMaximum(rm.Count, model.MaxEntryIDsLimit)
+	applyStreamSortingAndContinuation(builder, rm)
+	return builder
+}
+
+// applyStreamSortingAndContinuation orders entries by publication date with
+// the entry ID as a stable tie-breaker and applies the keyset cursor boundary.
+func applyStreamSortingAndContinuation(builder *storage.EntryQueryBuilder, rm requestModifiers) {
+	builder.WithSorting(model.DefaultSortingOrder, rm.SortDirection).
+		WithSorting("id", rm.SortDirection)
+	if rm.Continuation != nil {
+		builder.WithKeysetCursor(rm.Continuation.publishedAt(), rm.Continuation.EntryID, rm.SortDirection)
 	}
+}
+
+func (h *greaderHandler) getItemRefsAndContinuation(builder *storage.EntryQueryBuilder, rm requestModifiers) ([]itemRef, string, error) {
+	rawEntryIDs, err := builder.GetEntryIDsWithDates()
+	if err != nil {
+		return nil, "", err
+	}
+
 	itemRefs := make([]itemRef, 0, len(rawEntryIDs))
-	for _, entryID := range rawEntryIDs {
-		formattedID := strconv.FormatInt(entryID, 10)
+	for _, entry := range rawEntryIDs {
+		formattedID := strconv.FormatInt(entry.ID, 10)
 		itemRefs = append(itemRefs, itemRef{ID: formattedID})
 	}
 
 	totalEntries, err := builder.CountEntries()
 	if err != nil {
-		return nil, 0, err
+		return nil, "", err
 	}
-	continuation := 0
-	if len(itemRefs)+rm.Offset < totalEntries {
-		continuation = len(itemRefs) + rm.Offset
+
+	continuation := ""
+	if len(rawEntryIDs) > 0 && len(itemRefs) < totalEntries {
+		lastEntry := rawEntryIDs[len(rawEntryIDs)-1]
+		continuation, err = encodeContinuation(streamContinuation{
+			PublishedAtUnixMicro: lastEntry.PublishedAt.UnixMicro(),
+			EntryID:              lastEntry.ID,
+			Direction:            rm.SortDirection,
+			FilterHash:           rm.FilterHash,
+		})
+		if err != nil {
+			return nil, "", err
+		}
 	}
 	return itemRefs, continuation, nil
 }
@@ -1174,11 +1200,7 @@ func (h *greaderHandler) handleFeedStreamHandler(w http.ResponseWriter, r *http.
 		return
 	}
 
-	builder := h.store.NewEntryQueryBuilder(rm.UserID).
-		WithFeedID(feedID).
-		WithLimitAndMaximum(rm.Count, model.MaxEntryIDsLimit).
-		WithOffset(rm.Offset).
-		WithSorting(model.DefaultSortingOrder, rm.SortDirection)
+	builder := h.newStreamEntryQueryBuilder(rm).WithFeedID(feedID)
 
 	if rm.StartTime > 0 {
 		builder = builder.AfterPublishedDate(time.Unix(rm.StartTime, 0))
@@ -1190,7 +1212,7 @@ func (h *greaderHandler) handleFeedStreamHandler(w http.ResponseWriter, r *http.
 
 	applyStreamFilters(r, builder, rm)
 
-	itemRefs, continuation, err := getItemRefsAndContinuation(*builder, rm)
+	itemRefs, continuation, err := h.getItemRefsAndContinuation(builder, rm)
 	if err != nil {
 		response.JSONServerError(w, r, err)
 		return

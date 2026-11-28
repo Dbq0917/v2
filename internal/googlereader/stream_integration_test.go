@@ -98,8 +98,8 @@ func TestStreamItemIDsPagination(t *testing.T) {
 	if expected := decimalItemIDs(miniflux.Entries{entries[2], entries[1]}); !slices.Equal(firstPage.ids(), expected) {
 		t.Errorf(`Unexpected first page, got %v instead of %v`, firstPage.ids(), expected)
 	}
-	if firstPage.Continuation != "2" {
-		t.Fatalf(`Expected the continuation "2", got %q`, firstPage.Continuation)
+	if firstPage.Continuation == "" {
+		t.Fatal(`Expected a continuation cursor on the first page`)
 	}
 
 	var lastPage itemIDsResult
@@ -114,6 +114,120 @@ func TestStreamItemIDsPagination(t *testing.T) {
 	}
 	if lastPage.Continuation != "" {
 		t.Errorf(`Expected no continuation on the last page, got %q`, lastPage.Continuation)
+	}
+}
+
+func TestStreamItemIDsContinuationRejectsMismatchedRequests(t *testing.T) {
+	t.Parallel()
+
+	user := newTestUser(t)
+	feedID, _ := subscribeToFixture(t, user)
+
+	var firstPage itemIDsResult
+	user.reader.getJSON(t, "/reader/api/0/stream/items/ids", url.Values{"s": {feedStream(feedID)}, "n": {"2"}}, &firstPage)
+	if firstPage.Continuation == "" {
+		t.Fatal(`Expected a continuation cursor`)
+	}
+
+	scenarios := []struct {
+		name  string
+		query url.Values
+	}{
+		{
+			name:  "sort order changed",
+			query: url.Values{"s": {feedStream(feedID)}, "n": {"2"}, "r": {"o"}, "c": {firstPage.Continuation}},
+		},
+		{
+			name:  "read items excluded",
+			query: url.Values{"s": {feedStream(feedID)}, "n": {"2"}, "xt": {readStream}, "c": {firstPage.Continuation}},
+		},
+		{
+			name: "time window added",
+			query: url.Values{
+				"s":  {feedStream(feedID)},
+				"n":  {"2"},
+				"ot": {strconv.FormatInt(time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC).Unix(), 10)},
+				"c":  {firstPage.Continuation},
+			},
+		},
+		{
+			name:  "malformed token",
+			query: url.Values{"s": {feedStream(feedID)}, "n": {"2"}, "c": {"not-a-cursor"}},
+		},
+	}
+
+	for _, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			status, body := user.reader.get(t, "/reader/api/0/stream/items/ids", scenario.query)
+			requireStatus(t, status, body, http.StatusBadRequest)
+		})
+	}
+}
+
+func TestStreamItemIDsWalksEveryPageWithCursors(t *testing.T) {
+	t.Parallel()
+
+	user := newTestUser(t)
+	_, entries := subscribeToFixture(t, user)
+	_, otherEntries := subscribeToFixture(t, user)
+
+	allEntries := append(slices.Clone(entries), otherEntries...)
+	allIDs := decimalItemIDs(allEntries)
+	slices.Sort(allIDs)
+
+	for _, direction := range []struct {
+		name       string
+		order      string
+		olderFirst bool
+	}{
+		{"newest first", "d", false},
+		{"oldest first", "o", true},
+	} {
+		t.Run(direction.name, func(t *testing.T) {
+			query := url.Values{"s": {readingListStream}, "n": {"2"}, "r": {direction.order}}
+
+			seen := make(map[string]bool)
+			lastContinuation := ""
+			for page := 0; ; page++ {
+				var result itemIDsResult
+				user.reader.getJSON(t, "/reader/api/0/stream/items/ids", query, &result)
+
+				for _, id := range result.ids() {
+					if seen[id] {
+						t.Fatalf(`Entry %s returned twice on page %d`, id, page)
+					}
+					seen[id] = true
+				}
+
+				if result.Continuation == "" {
+					break
+				}
+				lastContinuation = result.Continuation
+				query.Set("c", result.Continuation)
+			}
+
+			gotIDs := make([]string, 0, len(seen))
+			for id := range seen {
+				gotIDs = append(gotIDs, id)
+			}
+			slices.Sort(gotIDs)
+			if !slices.Equal(gotIDs, allIDs) {
+				t.Fatalf(`Pagination returned %v entries instead of %v`, gotIDs, allIDs)
+			}
+
+			// An ascending cursor must not be accepted by a descending request.
+			if direction.olderFirst {
+				if lastContinuation == "" {
+					t.Fatal(`Expected a continuation cursor to be issued while paging`)
+				}
+				status, body := user.reader.get(t, "/reader/api/0/stream/items/ids", url.Values{
+					"s": {readingListStream},
+					"n": {"2"},
+					"c": {lastContinuation},
+				})
+				requireStatus(t, status, body, http.StatusBadRequest)
+			}
+		})
 	}
 }
 

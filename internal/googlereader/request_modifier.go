@@ -16,11 +16,12 @@ type requestModifiers struct {
 	FilterTargets     []Stream
 	Streams           []Stream
 	Count             int
-	Offset            int
 	SortDirection     string
 	StartTime         int64
 	StopTime          int64
 	ContinuationToken string
+	Continuation      *streamContinuation
+	FilterHash        string
 	UserID            int64
 }
 
@@ -48,9 +49,9 @@ func (r requestModifiers) String() string {
 	results = append(results, fmt.Sprintf("Filters: [%s]", strings.Join(filters, ", ")))
 
 	results = append(results, fmt.Sprintf("Count: %d", r.Count))
-	results = append(results, fmt.Sprintf("Offset: %d", r.Offset))
 	results = append(results, "Sort Direction: "+r.SortDirection)
 	results = append(results, "Continuation Token: "+r.ContinuationToken)
+	results = append(results, "Filter Hash: "+r.FilterHash)
 	results = append(results, fmt.Sprintf("Start Time: %d", r.StartTime))
 	results = append(results, fmt.Sprintf("Stop Time: %d", r.StopTime))
 
@@ -84,8 +85,20 @@ func parseStreamFilterFromRequest(r *http.Request) (requestModifiers, error) {
 	}
 
 	result.Count = request.QueryIntParam(r, paramStreamMaxItems, 0)
-	result.Offset = request.QueryIntParam(r, paramContinuation, 0)
 	result.StartTime = request.QueryInt64Param(r, paramStreamStartTime, int64(0))
 	result.StopTime = request.QueryInt64Param(r, paramStreamStopTime, int64(0))
+	result.FilterHash = streamFilterHash(r.URL.Query())
+
+	result.ContinuationToken = request.QueryStringParam(r, paramContinuation, "")
+	if result.ContinuationToken != "" {
+		continuation, err := decodeContinuation(result.ContinuationToken)
+		if err != nil {
+			return requestModifiers{}, err
+		}
+		if !continuation.matchesRequest(result) {
+			return requestModifiers{}, fmt.Errorf("googlereader: continuation token does not match the request sort order or filters")
+		}
+		result.Continuation = &continuation
+	}
 	return result, nil
 }

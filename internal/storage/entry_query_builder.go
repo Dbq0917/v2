@@ -232,6 +232,36 @@ func (e *EntryQueryBuilder) WithOffset(offset int) *EntryQueryBuilder {
 	return e
 }
 
+// EntryIDWithDate pairs an entry ID with its publication date. It carries the
+// values needed to build a keyset pagination cursor without loading full rows.
+type EntryIDWithDate struct {
+	ID          int64
+	PublishedAt time.Time
+}
+
+// WithKeysetCursor keeps only the rows positioned after the given cursor in the
+// requested sort order. The cursor identifies the last row of the previous
+// page by its publication date and entry ID, so rows inserted or removed
+// between pages do not shift the boundary as an integer offset would.
+func (e *EntryQueryBuilder) WithKeysetCursor(publishedAt time.Time, entryID int64, direction string) *EntryQueryBuilder {
+	if entryID == 0 {
+		return e
+	}
+
+	operator := ">"
+	if strings.EqualFold(direction, "DESC") {
+		operator = "<"
+	}
+
+	nArgs := len(e.args) + 1
+	e.conditions = append(e.conditions, fmt.Sprintf(
+		`(e.published_at, e.id) %s ($%d, $%d)`,
+		operator, nArgs, nArgs+1,
+	))
+	e.args = append(e.args, publishedAt, entryID)
+	return e
+}
+
 func (e *EntryQueryBuilder) WithGloballyVisible() *EntryQueryBuilder {
 	e.conditions = append(e.conditions, "c.hide_globally IS FALSE")
 	e.conditions = append(e.conditions, "f.hide_globally IS FALSE")
@@ -508,6 +538,47 @@ func (e *EntryQueryBuilder) GetEntryIDs() ([]int64, error) {
 	for rows.Next() {
 		var entryID int64
 		if err := rows.Scan(&entryID); err != nil {
+			return nil, fmt.Errorf("store: unable to fetch entry row: %v", err)
+		}
+		entryIDs = append(entryIDs, entryID)
+	}
+
+	return entryIDs, nil
+}
+
+// GetEntryIDsWithDates returns the matching entry IDs together with their
+// publication dates, in the configured sort order. The dates let callers build
+// keyset pagination cursors from the last row of a page.
+func (e *EntryQueryBuilder) GetEntryIDsWithDates() ([]EntryIDWithDate, error) {
+	sorting, err := e.buildSorting(true)
+	if err != nil {
+		return nil, err
+	}
+
+	query := `
+		SELECT
+			e.id,
+			e.published_at
+		FROM
+			entries e
+		LEFT JOIN
+			feeds f
+		ON
+			f.id=e.feed_id
+		LEFT JOIN
+			categories c ON c.id=f.category_id
+		WHERE ` + e.buildCondition() + " " + sorting
+
+	rows, err := e.store.db.Query(query, e.args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: unable to get entries: %v", err)
+	}
+	defer rows.Close()
+
+	entryIDs := make([]EntryIDWithDate, 0)
+	for rows.Next() {
+		var entryID EntryIDWithDate
+		if err := rows.Scan(&entryID.ID, &entryID.PublishedAt); err != nil {
 			return nil, fmt.Errorf("store: unable to fetch entry row: %v", err)
 		}
 		entryIDs = append(entryIDs, entryID)

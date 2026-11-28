@@ -418,7 +418,7 @@ Required query parameters:
 Optional query parameters:
 
 - `n`: maximum number of items to return, capped at 10000
-- `c`: numeric offset continuation token
+- `c`: opaque continuation token returned by a previous request, echoed back unchanged
 - `r`: sort direction, `o` for ascending, anything else for descending
 - `ot`: only items published after this Unix timestamp in seconds
 - `nt`: only items published before this Unix timestamp in seconds
@@ -439,7 +439,8 @@ Notes:
 - when `xt` contains the `read` stream, `reading-list` and `feed/<id>` behave as unread-only queries
 - if `n` is omitted, or is above 10000 or non-positive, 10000 items are returned at most
 - clients must follow `continuation` to retrieve the remaining items
-- `continuation` is a numeric offset encoded as a JSON string, not an opaque token
+- `continuation` is an opaque cursor anchored on the last item's publication date and ID
+- the cursor records the sort order and filter conditions, so it is rejected when reused on a request with different `r`, `s`, `xt`, `it`, `ot` or `nt` values
 
 Response shape:
 
@@ -453,7 +454,7 @@ Response shape:
       "id": "12344"
     }
   ],
-  "continuation": "2"
+  "continuation": "eyJlbnRyeV9pZCI6MTIzNDQsImRpcmVjdGlvbiI6ImRlc2MifQ"
 }
 ```
 
@@ -585,7 +586,7 @@ These differences are important for client authors:
 - only a subset of Google Reader endpoints is implemented
 - feed stream IDs are numeric in read responses, but `ac=subscribe` expects `feed/<absolute_feed_url>`
 - `stream/items/ids` returns decimal entry IDs, while `stream/items/contents` returns long-form Google Reader item IDs
-- pagination uses `c` as a numeric SQL offset, not an opaque continuation token
+- pagination uses `c` as an opaque keyset cursor (publication date and entry ID), not as a numeric SQL offset
 - `it` filter targets are parsed but currently ignored
 - `tag/list` returns only `starred` and user labels
 - API auth failures under `/reader/api/0/*` return plain text `401 Unauthorized`, not JSON
